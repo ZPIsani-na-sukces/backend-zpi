@@ -10,5 +10,6 @@ public enum SafetyFailure
     ZoneLimitReached,
     AddressNotFound,
     GeocodingUnavailable,
-    MonitoringDisabled
+    MonitoringDisabled,
+    NoActiveCaretakers
 }

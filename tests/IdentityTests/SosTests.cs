@@ -92,6 +92,8 @@ public sealed class SosTests(IdentityApiFixture fixture)
     {
         await using var factory = Factory();
         using var senior = await Actor(factory, AccountRole.Senior);
+        using var caretaker = await Actor(factory, AccountRole.Caretaker);
+        await Link(senior, caretaker);
         var old = await Register(senior);
         var at = Now().AddMinutes(-2);
         await Status(await Upload(senior, old.DeviceId, Sample(at)), 200);
@@ -114,6 +116,8 @@ public sealed class SosTests(IdentityApiFixture fixture)
     {
         await using var factory = Factory();
         using var senior = await Actor(factory, AccountRole.Senior);
+        using var caretaker = await Actor(factory, AccountRole.Caretaker);
+        await Link(senior, caretaker);
         var device = await Register(senior);
         await Status(await Upload(senior, device.DeviceId, Sample(Now())), 200);
         var at = Now().AddTicks(1234).ToOffset(TimeSpan.FromHours(2));
@@ -295,6 +299,31 @@ public sealed class SosTests(IdentityApiFixture fixture)
     }
 
     [PostgresFact]
+    public async Task Trigger_without_active_caretakers_is_rejected_without_writing_and_can_be_retried_after_linking()
+    {
+        await using var factory = Factory();
+        using var senior = await Actor(factory, AccountRole.Senior);
+        using var caretaker = await Actor(factory, AccountRole.Caretaker);
+        var device = await Register(senior);
+        var request = new TriggerSosRequest(device.DeviceId, Now(), null);
+        await Error(await Trigger(senior, senior.Id, request), 409, "noActiveCaretakers");
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var context = scope.ServiceProvider.GetRequiredService<SafetyDbContext>();
+            Assert.False(await context.SosIncidents.AnyAsync(row => row.SeniorId == senior.Id));
+            Assert.False(await context.SosTriggerReceipts.AnyAsync(row => row.DeviceId == device.DeviceId));
+        }
+        var relationship = await Link(senior, caretaker);
+        var response = await Trigger(senior, senior.Id, request);
+        await Status(response, 201);
+        var incident = (await response.Content.ReadFromJsonAsync<IncidentDto>())!;
+        await Status(await caretaker.Client.PostAsJsonAsync(Path(senior.Id, incident.IncidentId) + "/resolve", new { note = (string?)null }), 200);
+        await Status(await caretaker.Client.DeleteAsync("/api/v1/care-relationships/" + relationship.RelationshipId), 204);
+        await Status(await Trigger(senior, senior.Id, request), 200);
+        await Error(await Trigger(senior, senior.Id, request with { TriggeredAt = request.TriggeredAt.AddSeconds(1) }), 409, "noActiveCaretakers");
+    }
+
+    [PostgresFact]
     public async Task Invalid_positions_dates_and_filters_do_not_write_partial_incidents()
     {
         await using var factory = Factory();
@@ -366,7 +395,9 @@ public sealed class SosTests(IdentityApiFixture fixture)
         await using var factory = Factory();
         using var senior = await Actor(factory, AccountRole.Senior);
         using var caretaker = await Actor(factory, AccountRole.Caretaker);
+        using var active = await Actor(factory, AccountRole.Caretaker);
         await Link(senior, caretaker);
+        await Link(senior, active);
         var device = await Register(senior);
         await using (var context = fixture.Context())
         {
@@ -377,8 +408,11 @@ public sealed class SosTests(IdentityApiFixture fixture)
         var created = await Trigger(senior, senior.Id, new(device.DeviceId, Now(), null));
         await Status(created, 201);
         await using var scope = factory.Services.CreateAsyncScope();
-        var events = await scope.ServiceProvider.GetRequiredService<SafetyDbContext>().OutboxMessages.Where(row => row.Type == SafetyNotificationEvents.SosTriggered).ToListAsync();
-        Assert.DoesNotContain(events, row => JsonSerializer.Deserialize<NotificationEvent>(row.Payload)!.SeniorId == senior.Id);
+        var events = (await scope.ServiceProvider.GetRequiredService<SafetyDbContext>().OutboxMessages.Where(row => row.Type == SafetyNotificationEvents.SosTriggered).ToListAsync())
+            .Select(row => JsonSerializer.Deserialize<NotificationEvent>(row.Payload)!)
+            .Where(message => message.SeniorId == senior.Id)
+            .ToList();
+        Assert.Equal(active.Id, Assert.Single(events).RecipientAccountId);
     }
 
     [PostgresFact]
