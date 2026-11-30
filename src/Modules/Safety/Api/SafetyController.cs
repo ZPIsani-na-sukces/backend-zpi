@@ -30,6 +30,7 @@ public abstract class SafetyController : ControllerBase
             SafetyFailure.VersionMismatch => (412, "versionMismatch", "The resource has changed. Reload it before retrying."),
             SafetyFailure.ZoneLimitReached => (409, "zoneLimitReached", "A senior can have at most 20 zones."),
             SafetyFailure.MonitoringDisabled => (409, "monitoringDisabled", "Enable monitoring on this device before uploading telemetry."),
+            SafetyFailure.NoActiveCaretakers => (409, "noActiveCaretakers", "Connect with a caretaker before sending an SOS."),
             _ => throw new ArgumentOutOfRangeException(nameof(failure))
         };
         return Problem(statusCode: status, detail: detail, extensions: new Dictionary<string, object?> { ["code"] = code });

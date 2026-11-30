@@ -44,6 +44,8 @@ public sealed class TriggerSosHandler(SafetyDbContext context, ICareFacade care,
         var now = clock.GetUtcNow();
         if (incident is null)
         {
+            var recipients = await care.GetActiveCaretakerIdsAsync(command.SeniorId, cancellationToken);
+            if (recipients.Count == 0) return SafetyResult<TriggeredSosDto>.Failed(SafetyFailure.NoActiveCaretakers);
             var position = request.Position;
             if (position is null)
             {
@@ -73,7 +75,6 @@ public sealed class TriggerSosHandler(SafetyDbContext context, ICareFacade care,
                 PositionCapturedAt = position is null ? null : DateTimeOffset.FromUnixTimeMilliseconds(position.CapturedAt.ToUnixTimeMilliseconds())
             };
             context.SosIncidents.Add(incident);
-            var recipients = await care.GetActiveCaretakerIdsAsync(command.SeniorId, cancellationToken);
             var senior = await SeniorDisplayName.LoadAsync(identity, command.SeniorId, cancellationToken);
             foreach (var recipient in recipients)
             {
